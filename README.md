@@ -202,9 +202,9 @@ Runs `omarchy-hibernation-setup` (RAM-sized btrfs swapfile, `resume` hook, `resu
 
 Installs `/usr/lib/systemd/system-sleep/mt7925-hibernate`, which unloads `mt7925e` before hibernating and reloads it afterwards. Without it, Wi-Fi is dead after resume (`Message 00020015 ... timeout`, `wiphy_resume ... returns -110`). systemd 262 ignores hooks in `/etc/systemd/system-sleep/`. Logs: `journalctl -b -t mt7925-sleep`.
 
-**Phase 23 - Keyboard Backlight Across Hibernate**
+**Phase 23 - Keyboard Backlight Across Hibernate and Reboot**
 
-Replaces Omarchy's `/usr/lib/systemd/system-sleep/keyboard-backlight`. Omarchy's hook turns the keyboard backlight off before hibernating (a lit ASUS keyboard can block S4 power-off) but never turns it back on, so it stays off after every resume or failed hibernate. The replacement saves the level to `/run`, turns it off, and restores it on `post`. It has to replace the hook at the same path: systemd-sleep runs hooks in parallel, so a separate hook would race Omarchy's turn-off. If an Omarchy update puts its version back, re-run this phase. Logs: `journalctl -b -t kbd-backlight-sleep`.
+Remembers the last **non-zero** keyboard backlight level in `/var/lib/z13/kbd-backlight/<led>` and restores it after hibernate and at boot. With no remembered level it uses `max_brightness` (3, High). A level of 0 is treated as transient (the lock screen blanks the keyboard) and is never remembered, so a deliberate 0 is not kept either. Installs the root helper `/usr/local/bin/z13-kbd-backlight`, a boot unit `z13-kbd-backlight.service` (adopts systemd-backlight's saved level when it is newer and non-zero, then restores), and replaces Omarchy's `/usr/lib/systemd/system-sleep/keyboard-backlight` at the same path: Omarchy's hook turns the backlight off before hibernating (a lit ASUS keyboard can block S4 power-off) but never back on, and hooks run in parallel, so a separate hook would race it. Residual: a shutdown while the lock screen has blanked the keyboard keeps the level from the last sleep save. If an Omarchy update puts its hook back, re-run this phase. Logs: `journalctl -b -t z13-kbd-backlight -t kbd-backlight-sleep`.
 
 **Phase 24 - Unload LLMs Before Hibernate**
 
@@ -264,7 +264,7 @@ lib/
   phase20_amdgpu_display.sh    AMD display freeze fix (dcdebugmask)
   phase21_hibernation.sh       Hibernation setup + resume_offset/cmdline checks
   phase22_mt7925_sleep.sh      MT7925 Wi-Fi unload/reload across hibernate
-  phase23_kbd_backlight_sleep.sh  Keyboard backlight save/restore across hibernate
+  phase23_kbd_backlight_sleep.sh  Keyboard backlight level across hibernate and reboot
   phase24_llm_unload_hibernate.sh Unload llama-swap/Ollama models before hibernate
   phase25_hibernate_mode.sh     HibernateMode=shutdown (power off via S5)
   phase26_lid_hibernate.sh      Lid close: suspend, then hibernate after 15 min
@@ -277,7 +277,9 @@ templates/
   patch-heroic-gamescope.sh    Heroic Gamescope compatibility patch
   hibernate-wake-fix.sh   Standalone hibernate wake fix script
   mt7925-hibernate        systemd-sleep hook: unload/reload MT7925 Wi-Fi across hibernate — Phase 22
-  keyboard-backlight-sleep  systemd-sleep hook: save/restore keyboard backlight across hibernate — Phase 23
+  keyboard-backlight-sleep  systemd-sleep hook: save/seed/off before hibernate, restore after — Phase 23
+  z13-kbd-backlight       Root helper: remembered keyboard backlight level (save/restore/boot-restore) — Phase 23
+  systemd/system/z13-kbd-backlight.service  Restores the keyboard backlight at boot — Phase 23
   z13-llm-unload          Unloads llama-swap/Ollama models before hibernate — Phase 24
   systemd/system/z13-llm-unload.service  Runs it before systemd-hibernate.service — Phase 24
   99-thunderbolt-no-d3.rules  Thunderbolt dock udev rules for Phase 10
@@ -296,6 +298,7 @@ scripts/
   z13-power-health.sh         Report-only health check (timer, notifications)
   test-z13-power-profiles-wrapper.sh  Fixture tests for the profile wrapper
   test-z13-power-health.sh    Fixture tests for the health check
+  test-z13-kbd-backlight.sh   Fixture tests for the keyboard backlight helper
   z13-fan-curve-probe.sh      Measure whether a custom fan curve pins fan 2
   scx-bench.sh                CPU scheduler benchmark harness
   scx-ab-test.sh              EEVDF vs sched_ext A/B comparison

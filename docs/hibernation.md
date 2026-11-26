@@ -19,7 +19,7 @@ Requirements, all handled by the installer:
 | `resume=` + `resume_offset=` on the command line | `/etc/limine-entry-tool.d/resume.conf` | 21 |
 | No plain `KERNEL_CMDLINE[default]=` in `/etc/default/limine` | see [limine-kernel-cmdline.md](limine-kernel-cmdline.md) | 13/20/21 guard |
 | MT7925 Wi-Fi unloaded across hibernate | `/usr/lib/systemd/system-sleep/mt7925-hibernate` | 22 |
-| Keyboard backlight saved/restored | `/usr/lib/systemd/system-sleep/keyboard-backlight` | 23 |
+| Keyboard backlight remembered and restored (hibernate + boot) | `/usr/lib/systemd/system-sleep/keyboard-backlight`, `/usr/local/bin/z13-kbd-backlight`, `z13-kbd-backlight.service`, `/var/lib/z13/kbd-backlight/` | 23 |
 | LLMs unloaded first | `z13-llm-unload.service` | 24 |
 | `HibernateMode=shutdown` (power off via S5) | `/etc/systemd/sleep.conf.d/z13-hibernate-mode.conf` | 25 |
 | Lid close: suspend, hibernate after 15 min | `/etc/systemd/logind.conf.d/30-z13-lid-hibernate.conf`, `/etc/systemd/sleep.conf.d/z13-hibernate-delay.conf` | 26 |
@@ -204,13 +204,67 @@ resume. It is also off after a hibernate that never happened: seen 2026-11-24,
 `Failed to put system to sleep. System resumed again: Cannot allocate memory`
 (`Image allocation is ... pages short`) left `asus::kbd_backlight` at 0.
 
-Phase 23 replaces that hook at the same path with
-`templates/keyboard-backlight-sleep`, which saves each level to
-`/run/z13-kbd-backlight/` before zeroing and writes it back on `post` (retrying
-for up to 5 s while the keyboard re-enumerates). It must be one hook: hooks
-run in parallel, so a separate save hook would race Omarchy's turn-off.
-Logs: `journalctl -b -t kbd-backlight-sleep`. If an Omarchy update reinstalls
-its version, Phase 23's check fails and a re-run restores ours.
+A first fix (a hook saving the level to `/run/z13-kbd-backlight/`) still
+restored 0 every time: `pre hibernate: ... saved=0, set 0`. By the time the
+hook runs, Omarchy's lock screen has already blanked the keyboard
+(`omarchy-brightness-keyboard off`, 5 s after locking), so the live LED reads
+0. The same blank broke reboots: `systemd-backlight@leds:asus::kbd_backlight`
+saved 0 at shutdown and restored 0 at every boot, and asusd does not apply its
+Aura `brightness: High` at boot on this version.
+
+**Mechanism (Phase 23).** The last **non-zero** level is remembered in
+`/var/lib/z13/kbd-backlight/<led>` (root, persistent) by
+`/usr/local/bin/z13-kbd-backlight`:
+
+- `save` reads the live LED; when it is 0 it falls back to Omarchy's own
+  lock-screen record, `$XDG_RUNTIME_DIR/omarchy-brightness-keyboard-<led>`. It
+  never writes 0, so a deliberate 0 is not remembered either.
+- `restore` writes the remembered level back (retrying up to 5 s while the EC
+  wakes). With no usable state it uses `max_brightness` (3, High) and
+  persists that.
+- `boot-restore` (`z13-kbd-backlight.service`, after systemd-backlight) adopts
+  systemd-backlight's saved file when it is non-zero and newer than the state,
+  i.e. the level at the last clean shutdown, then restores. Of several
+  `*:leds:<led>` files it takes the newest by mtime: a stale per-USB one from
+  April sits beside the live `platform-asus-nb-wmi` one.
+- `seed-lock` writes the remembered level into Omarchy's lock record when that
+  is absent or 0. Our `pre hibernate` zeroes the LED, and Omarchy's next `off`
+  only saves into an empty record, so without the seed it would record 0. The
+  seed is chowned to the user before the rename and never touches the `.lock`
+  file (a root-owned `.lock` makes Omarchy's `flock` fail silently).
+
+The sleep hook (`templates/keyboard-backlight-sleep`, replacing Omarchy's at
+the same path; hooks run in parallel, so a separate save hook would race
+Omarchy's turn-off) matches `SYSTEMD_SLEEP_ACTION`:
+
+| Step | Action |
+| --- | --- |
+| `pre suspend` | `save`, `seed-lock` |
+| `pre hibernate` / `hybrid-sleep` | `save`, `seed-lock`, `off` (S4 power-off) |
+| `post hibernate` / `hybrid-sleep` / `suspend-after-failed-hibernate` | `restore` |
+
+There is deliberately no `post suspend` restore: in suspend-then-hibernate it
+would light the keyboard at the alarm wake with the lid shut, just before
+`pre hibernate` zeroes it again. After a plain suspend the lock's unlock
+restores the level as usual.
+
+**Residual:** a shutdown while the lock screen has blanked the keyboard keeps
+the level from the last sleep `save`, which can be older than the user's last
+change.
+
+**Verify:**
+
+```bash
+journalctl -b -t z13-kbd-backlight -t kbd-backlight-sleep
+# after hibernate: restore: asus::kbd_backlight=N now=N
+# at boot:         boot-restore: asus::kbd_backlight systemd file platform-asus-nb-wmi:...=N
+systemctl status z13-kbd-backlight       # active (exited)
+cat /var/lib/z13/kbd-backlight/asus::kbd_backlight
+scripts/test-z13-kbd-backlight.sh        # fixture tests, no root
+```
+
+If an Omarchy update reinstalls its hook, Phase 23's check fails and a re-run
+restores ours.
 
 ## Loaded LLMs (Cannot allocate memory)
 

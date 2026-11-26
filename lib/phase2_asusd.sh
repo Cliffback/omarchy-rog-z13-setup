@@ -5,13 +5,24 @@ ASUSD_SERVICE="/usr/lib/systemd/system/asusd.service"
 ASUSD_DROPIN_DIR="/etc/systemd/system/asusd.service.d"
 ASUSD_DROPIN="$ASUSD_DROPIN_DIR/install.conf"
 
-AURA_NKEY="/etc/asusd/aura_18c6.ron"
+# Both aura devices (N-KEY 18c6 + keyboard 1a30) bind the same
+# asus::kbd_backlight sysfs node.
+AURA_FILES=(/etc/asusd/aura_18c6.ron /etc/asusd/aura_1a30.ron)
+
+# True when every present aura config already says brightness: High.
+aura_brightness_high() {
+    local f
+    for f in "${AURA_FILES[@]}"; do
+        [[ -f $f ]] || continue
+        grep -q 'brightness: High' "$f" || return 1
+    done
+}
 
 phase2_check() {
     [[ -f "$ASUSD_SERVICE" ]] \
         && [[ -f "$ASUSD_DROPIN" ]] \
         && is_service_enabled asusd \
-        && grep -q 'brightness: High' "$AURA_NKEY" 2>/dev/null
+        && aura_brightness_high
 }
 
 phase2_run() {
@@ -31,13 +42,18 @@ phase2_run() {
     run_sudo systemctl enable --now asusd
     success "asusd enabled and started."
 
-    # Fix N-KEY device (18c6) overriding keyboard brightness to Off on boot.
-    # The Z13 has two aura USB devices (keyboard 1a30 + N-KEY 18c6) that both
-    # bind to the same asus::kbd_backlight sysfs node. asusd restores brightness
-    # per-device on boot, and the N-KEY defaults to Off, killing the backlight.
-    if [[ -f "$AURA_NKEY" ]] && ! grep -q 'brightness: High' "$AURA_NKEY"; then
-        info "Fixing N-KEY device brightness (aura_18c6.ron → High)..."
-        run_sudo sed -i 's/brightness: \(Off\|Low\|Med\)/brightness: High/' "$AURA_NKEY"
-        success "N-KEY brightness set to High — backlight will persist across reboots."
-    fi
+    # Normalise both aura configs to brightness: High. Both devices (N-KEY
+    # 18c6, keyboard 1a30) bind the same asus::kbd_backlight sysfs node. On
+    # this asusd version the level is not applied at boot at all, and asusd
+    # may write its in-memory config back on stop, so this only keeps max as
+    # the default if asusd ever does apply it. The actual fix for the level
+    # across reboot and hibernate is Phase 23's boot restore.
+    local f
+    for f in "${AURA_FILES[@]}"; do
+        [[ -f $f ]] || continue
+        grep -q 'brightness: High' "$f" && continue
+        info "Setting aura brightness to High in $f..."
+        run_sudo sed -i 's/brightness: \(Off\|Low\|Med\)/brightness: High/' "$f"
+        success "$f → brightness: High"
+    done
 }

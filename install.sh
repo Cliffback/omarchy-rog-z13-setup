@@ -134,7 +134,7 @@ run_phase 19 "CHITUBOX Basic + ChituManager (optional)" phase19_check phase19_ru
 run_phase 20 "AMD Display Freeze Fix (DMCUB)" phase20_check phase20_run || true
 run_phase 21 "Hibernation (optional)" phase21_check phase21_run || true
 run_phase 22 "MT7925 Wi-Fi Hibernate Hook" phase22_check phase22_run || true
-run_phase 23 "Keyboard Backlight Across Hibernate" phase23_check phase23_run || true
+run_phase 23 "Keyboard Backlight Across Hibernate and Reboot" phase23_check phase23_run || true
 run_phase 24 "Unload LLMs Before Hibernate" phase24_check phase24_run || true
 run_phase 25 "Hibernate Power-off Mode (S5)" phase25_check phase25_run || true
 run_phase 26 "Lid Close Hibernates" phase26_check phase26_run || true

@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore the Z13 keyboard backlight level
+Documentation=file:///usr/local/bin/z13-kbd-backlight
+After=asusd.service systemd-backlight@leds:asus::kbd_backlight.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/z13-kbd-backlight boot-restore
+
+[Install]
+WantedBy=multi-user.target

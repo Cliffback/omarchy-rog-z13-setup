@@ -1,0 +1,223 @@
+#!/bin/bash
+# z13-kbd-backlight: remember the ASUS keyboard backlight level across
+# hibernate and reboot (deployed by Phase 23 to /usr/local/bin, run as root).
+#
+# State: one file per LED in /var/lib/z13/kbd-backlight/<led name>, holding
+# the last NON-ZERO level. 0 is transient (the lock screen blanks the
+# keyboard via omarchy-brightness-keyboard off) and is never remembered.
+# Missing or unusable state falls back to max_brightness.
+#
+#   save          live level (or Omarchy's lock-screen record when the live
+#                 LED is 0) -> state file; never writes 0
+#   off           LED -> 0; state untouched
+#   restore       state (or max) -> LED, with read-back retries; persists
+#   boot-restore  adopt systemd-backlight's saved file when it is newer and
+#                 non-zero, then restore (z13-kbd-backlight.service)
+#   seed-lock     write the remembered level into Omarchy's per-user
+#                 $XDG_RUNTIME_DIR/omarchy-brightness-keyboard-<led> when it
+#                 is absent/empty/0, so the lock's next "off" does not record
+#                 the 0 our pre-hibernate wrote. Only the sleep hook calls it.
+#
+# Every subcommand exits 0: a missing LED must not fail the boot unit or the
+# sleep hook. Logs: journalctl -b -t z13-kbd-backlight
+#
+# The Z13_KBD_* variables exist for scripts/test-z13-kbd-backlight.sh; sudo
+# and systemd do not pass them, so production uses the defaults.
+
+set -uo pipefail
+
+LEDS_DIR=${Z13_KBD_LEDS_DIR:-/sys/class/leds}
+STATE_DIR=${Z13_KBD_STATE_DIR:-/var/lib/z13/kbd-backlight}
+SYSTEMD_DIR=${Z13_KBD_SYSTEMD_DIR:-/var/lib/systemd/backlight}
+RUN_USER_DIR=${Z13_KBD_RUN_USER_DIR:-/run/user}
+LOGGER=${Z13_KBD_LOGGER:-/usr/bin/logger}
+
+log() { "$LOGGER" -t z13-kbd-backlight -- "$*"; }
+
+is_num() { [[ ${1-} =~ ^[0-9]+$ ]]; }
+
+# First line of a file, or empty.
+read_val() {
+    local v=
+    [[ -r $1 ]] && IFS= read -r v <"$1" 2>/dev/null
+    printf '%s' "${v//[[:space:]]/}"
+}
+
+# clamp LEVEL MAX -> 1..MAX
+clamp() {
+    local l=$1 m=$2
+    ((l < 1)) && l=1
+    ((l > m)) && l=$m
+    printf '%s' "$l"
+}
+
+# Live kbd_backlight LED directories.
+leds() {
+    local led
+    for led in "$LEDS_DIR"/*kbd_backlight*; do
+        [[ -e $led/brightness ]] && printf '%s\n' "$led"
+    done
+}
+
+led_max() {
+    local m
+    m=$(read_val "$1/max_brightness")
+    is_num "$m" && ((m > 0)) || return 1
+    printf '%s' "$m"
+}
+
+write_state() {
+    local name=$1 level=$2 f tmp
+    /usr/bin/mkdir -p "$STATE_DIR" && /usr/bin/chmod 0755 "$STATE_DIR" || {
+        log "cannot create $STATE_DIR"
+        return 1
+    }
+    f=$STATE_DIR/$name
+    tmp=$f.tmp
+    printf '%s\n' "$level" >"$tmp" && /usr/bin/chmod 0644 "$tmp" &&
+        /usr/bin/mv -f "$tmp" "$f" || {
+        /usr/bin/rm -f "$tmp"
+        log "cannot write $f"
+        return 1
+    }
+}
+
+cmd_save() {
+    local led name max level src f v
+    while IFS= read -r led; do
+        name=${led##*/}
+        max=$(led_max "$led") || { log "save: $name has no usable max_brightness, skipped"; continue; }
+        level=$(read_val "$led/brightness")
+        is_num "$level" || level=0
+        src=live
+        if ((level == 0)); then
+            for f in "$RUN_USER_DIR"/[0-9]*/omarchy-brightness-keyboard-"$name"; do
+                [[ -f $f ]] || continue
+                v=$(read_val "$f")
+                if is_num "$v" && ((v > 0)); then
+                    level=$v src=lock
+                    break
+                fi
+            done
+        fi
+        if ((level == 0)); then
+            log "save: $name live=0 and no lock record, state kept"
+            continue
+        fi
+        level=$(clamp "$level" "$max")
+        write_state "$name" "$level" && log "save: $name=$level ($src)"
+    done < <(leds)
+}
+
+cmd_off() {
+    local led
+    while IFS= read -r led; do
+        echo 0 >"$led/brightness" 2>/dev/null &&
+            log "off: ${led##*/}=0" || log "off: ${led##*/} write failed"
+    done < <(leds)
+}
+
+restore_one() {
+    local led=$1 name max level note='' now i
+    name=${led##*/}
+    max=$(led_max "$led") || { log "restore: $name has no usable max_brightness, skipped"; return 0; }
+    level=$(read_val "$STATE_DIR/$name")
+    if ! is_num "$level" || ((level == 0)); then
+        level=$max note=" (default=max)"
+    fi
+    level=$(clamp "$level" "$max")
+    for i in 1 2 3 4 5 6; do
+        echo "$level" >"$led/brightness" 2>/dev/null
+        now=$(read_val "$led/brightness")
+        [[ $now == "$level" ]] && break
+        ((i < 6)) && /usr/bin/sleep 1
+    done
+    log "restore: $name=$level now=${now:-missing}$note"
+    write_state "$name" "$level"
+}
+
+cmd_restore() {
+    local led
+    while IFS= read -r led; do
+        restore_one "$led"
+    done < <(leds)
+}
+
+cmd_boot_restore() {
+    local i led name max f newest v state found=
+    for i in {1..10}; do
+        [[ -n $(leds) ]] && { found=1; break; }
+        /usr/bin/sleep 1
+    done
+    if [[ -z $found ]]; then
+        log "boot-restore: no kbd_backlight LED after 10 s, nothing to do"
+        return 0
+    fi
+    while IFS= read -r led; do
+        name=${led##*/}
+        state=$STATE_DIR/$name
+        newest=
+        for f in "$SYSTEMD_DIR"/*:leds:"$name"; do
+            [[ -f $f ]] || continue
+            [[ -z $newest || $f -nt $newest ]] && newest=$f
+        done
+        if [[ -n $newest ]]; then
+            v=$(read_val "$newest")
+            log "boot-restore: $name systemd file ${newest##*/}=${v:-empty}"
+            if is_num "$v" && ((v > 0)) && max=$(led_max "$led"); then
+                if [[ ! -e $state || $newest -nt $state ]]; then
+                    v=$(clamp "$v" "$max")
+                    write_state "$name" "$v" && log "boot-restore: $name adopted $v from systemd-backlight"
+                else
+                    log "boot-restore: $name state is newer, systemd value ignored"
+                fi
+            else
+                log "boot-restore: $name systemd value not > 0, state kept"
+            fi
+        else
+            log "boot-restore: $name no systemd-backlight file"
+        fi
+        restore_one "$led"
+    done < <(leds)
+}
+
+cmd_seed_lock() {
+    local led name level dir f cur owner tmp
+    while IFS= read -r led; do
+        name=${led##*/}
+        level=$(read_val "$STATE_DIR/$name")
+        is_num "$level" && ((level > 0)) || continue
+        for dir in "$RUN_USER_DIR"/[0-9]*; do
+            [[ -d $dir ]] || continue
+            f=$dir/omarchy-brightness-keyboard-$name
+            cur=$(read_val "$f")
+            if is_num "$cur" && ((cur > 0)); then
+                log "seed-lock: $f holds $cur, left alone"
+                continue
+            fi
+            owner=$(/usr/bin/stat -c %u:%g "$dir") || continue
+            # mktemp (O_EXCL) because the directory is user-writable: a fixed
+            # tmp name could be a planted symlink. chown before the rename so
+            # the file is never root-owned at $f. The .lock file is Omarchy's
+            # and is never created or touched here.
+            tmp=$(/usr/bin/mktemp "$f.tmp.XXXXXX") || { log "seed-lock: cannot create tmp in $dir"; continue; }
+            if printf '%s\n' "$level" >"$tmp" && /usr/bin/chown "$owner" "$tmp" &&
+                /usr/bin/chmod 0644 "$tmp" && /usr/bin/mv -f "$tmp" "$f"; then
+                log "seed-lock: $f=$level"
+            else
+                /usr/bin/rm -f "$tmp"
+                log "seed-lock: cannot write $f"
+            fi
+        done
+    done < <(leds)
+}
+
+case ${1-} in
+save) cmd_save ;;
+off) cmd_off ;;
+restore) cmd_restore ;;
+boot-restore) cmd_boot_restore ;;
+seed-lock) cmd_seed_lock ;;
+*) log "unknown subcommand: ${1-}"; echo "usage: ${0##*/} save|off|restore|boot-restore|seed-lock" >&2 ;;
+esac
+exit 0

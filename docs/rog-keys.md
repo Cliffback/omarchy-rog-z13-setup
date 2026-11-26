@@ -89,8 +89,17 @@ The Z13 has two USB aura devices (`0b05:1a30` keyboard, `0b05:18c6` N-KEY) that
 both bind to the same `asus::kbd_backlight` sysfs node. asusd registers them as
 separate LED controllers and restores brightness per-device on boot. If the N-KEY
 config (`/etc/asusd/aura_18c6.ron`) has `brightness: Off`, it overrides the
-keyboard brightness on boot. The install script (phase 2) fixes this by setting
-both configs to `brightness: High`.
+keyboard brightness on boot. Phase 2 sets both configs (`aura_18c6.ron`,
+`aura_1a30.ron`) to `brightness: High`.
+
+That alone does not fix it: on the current asusd the Aura level is not applied
+at boot at all, and `systemd-backlight` restores whatever it saved at shutdown,
+which is 0 when the lock screen had blanked the keyboard. Phase 23 is the
+actual fix: the last non-zero level is kept in
+`/var/lib/z13/kbd-backlight/asus::kbd_backlight` and
+`z13-kbd-backlight.service` restores it at boot (falling back to max, 3, when
+there is none). See [hibernation.md](hibernation.md#keyboard-backlight).
+Logs: `journalctl -b -t z13-kbd-backlight`.
 
 ### `asusctl leds next` fails with "Multiple asusd interfaces devices found"
 
