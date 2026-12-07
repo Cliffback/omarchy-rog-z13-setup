@@ -218,6 +218,10 @@ Installs `/etc/systemd/sleep.conf.d/z13-hibernate-mode.conf` with `HibernateMode
 
 Closing the lid suspends, then hibernates after 15 minutes (or earlier below 5% battery), on battery and on AC. Docked, closing the lid does nothing; a Suspend from the menu stays a plain suspend. While awake, UPower hibernates at 5% battery instead of its default action at 2%. Installs `/etc/systemd/logind.conf.d/30-z13-lid-hibernate.conf`, `/etc/systemd/sleep.conf.d/z13-hibernate-delay.conf` and `/etc/UPower/UPower.conf.d/70-z13-critical-hibernate.conf`. Suspend drained ~8–9%/h on this machine, which is why a closed lid should not stay suspended for long.
 
+**Phase 27 - Hibernation Image Size Cap**
+
+Installs `/etc/tmpfiles.d/z13-hibernate-image-size.conf`, which sets `/sys/power/image_size` to 16 GiB at every boot, and applies it immediately. The kernel default is 2/5 of RAM (~52 GB here), and images really were 50–54 GB, so each resume read that much back through LUKS behind a black screen after the passphrase. Twice that took long enough to be forced off, which loses the image and the session. With the cap, the kernel drops page cache (and swaps out the rest of what's over the cap) before writing. It is a target, not a limit: if it can't get below it, the image is as small as the kernel can make it, and hibernate never fails because of it. No reboot needed.
+
 **Kernel parameters and Limine**
 
 Phases 13, 20 and 21 add kernel parameters as drop-ins in `/etc/limine-entry-tool.d/`. A plain `KERNEL_CMDLINE[default]=` in `/etc/default/limine` (loaded last) discards all of them, so each of these phases checks for one and offers to change it to `+=`. See [`docs/limine-kernel-cmdline.md`](docs/limine-kernel-cmdline.md).
@@ -268,6 +272,7 @@ lib/
   phase24_llm_unload_hibernate.sh Unload llama-swap/Ollama models before hibernate
   phase25_hibernate_mode.sh     HibernateMode=shutdown (power off via S5)
   phase26_lid_hibernate.sh      Lid close: suspend, then hibernate after 15 min
+  phase27_hibernate_image_size.sh  Cap the hibernation image at 16 GiB (tmpfiles)
 templates/
   hypr/z13.lua            Z13 Hyprland module (monitors, input, binds, rules) — Phase 4
   rog-profile-notify.sh   Platform profile change notification script

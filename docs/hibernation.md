@@ -24,13 +24,15 @@ Requirements, all handled by the installer:
 | `HibernateMode=shutdown` (power off via S5) | `/etc/systemd/sleep.conf.d/z13-hibernate-mode.conf` | 25 |
 | Lid close: suspend, hibernate after 15 min | `/etc/systemd/logind.conf.d/30-z13-lid-hibernate.conf`, `/etc/systemd/sleep.conf.d/z13-hibernate-delay.conf` | 26 |
 | Critical battery hibernates | `/etc/UPower/UPower.conf.d/70-z13-critical-hibernate.conf` | 26 |
+| Image capped at 16 GiB (`/sys/power/image_size`) | `/etc/tmpfiles.d/z13-hibernate-image-size.conf` | 27 |
 
 ## What a hibernate looks like
 
-`systemctl hibernate` → image written (tens of seconds; the image is up to 2/5
-of RAM) → **machine powers off** → press power → Limine menu → LUKS passphrase
-prompt (Plymouth, the same one as every boot) → the initramfs restores the
-image → session is back, usually behind the lock screen.
+`systemctl hibernate` → image written (tens of seconds; capped at 16 GiB by
+Phase 27, the kernel default being 2/5 of RAM) → **machine powers off** →
+press power → Limine menu → LUKS passphrase prompt (Plymouth, the same one as
+every boot) → the initramfs restores the image → session is back, usually
+behind the lock screen.
 
 The passphrase prompt is easy to mistake for a normal boot. The swapfile is
 inside the encrypted root, so a real resume can never skip it.
@@ -134,6 +136,45 @@ because the image is already on disk and the next boot resumes it. Then check th
 kernel log for the S4 line above. If shutdown mode hangs too, the ACPI S4 path is
 ruled out. The next suspects are the detachable keyboard (test with it unplugged)
 and amd_pmc state after s2idle, bisected with `/sys/power/pm_test`.
+
+## Slow or stuck resume
+
+**Symptom (2026-12-05 22:01 and 2026-12-07 00:25).** Hibernate powered off.
+On power-on, Limine and the LUKS prompt appeared, then a black screen for a
+minute or two longer than usual, and the machine was forced off. The next boot
+started fresh with `PM: Image not found (code -22)` and no `HibernateLocation`
+variable: loading the image consumes both before restoring, so a forced
+power-off during the load loses the session. In the 12-05 case it was left
+running and drained the battery from 89% to 1% (the RTC then reset to the
+BIOS date, 2026-07-20, and the journal timestamps before NTP sync are wrong).
+
+**What was different.** Nothing in software: same kernel (7.3.6-3), hooks and
+command line as the seven good runs 11-27 to 12-05, and no package changes
+since 12-02. Every image was large, though:
+
+```bash
+journalctl -k | grep 'Allocated .* kbytes'
+# PM: hibernation: Allocated 54066728 kbytes in 13.01 seconds
+```
+
+`/sys/power/image_size` defaults to 2/5 of RAM (52 GB on 128 GB), and the
+kernel only shrinks the image down to that, so 50–54 GB was written and read
+back through dm-crypt with `quiet splash` hiding all progress.
+
+**Fix:** Phase 27, `/etc/tmpfiles.d/z13-hibernate-image-size.conf`, sets it to
+16 GiB at every boot. It is a target, not a limit. Before the snapshot the
+kernel drops clean page cache, then swaps anonymous memory (apps, containers)
+out to the swapfile until the image fits. If it still can't get below 16 GiB
+(kernel memory, GPU buffers), it writes the smallest image it can; hibernate
+never fails because of the cap (ENOMEM comes only from RAM too full to copy
+into, see Phase 24). The cost of going over: a slightly slower hibernate, and
+swapped-out apps page back in lazily after resume. Not proven to be the cause: a 54 GB load that is merely
+slow and one that hangs look the same on a black screen. If it recurs with a
+~16 GB image, the restore itself hangs; then boot a test with
+`efi_pstore.pstore_disable=0` (pstore is built in, disabled by default) and
+without `quiet splash` to see where.
+
+**If it happens again:** wait at least 5 minutes before forcing it off.
 
 ## Lid close and low battery
 
