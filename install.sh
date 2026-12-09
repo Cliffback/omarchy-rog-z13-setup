@@ -41,6 +41,7 @@ source "$SCRIPT_DIR/lib/phase24_llm_unload_hibernate.sh"
 source "$SCRIPT_DIR/lib/phase25_hibernate_mode.sh"
 source "$SCRIPT_DIR/lib/phase26_lid_hibernate.sh"
 source "$SCRIPT_DIR/lib/phase27_hibernate_image_size.sh"
+source "$SCRIPT_DIR/lib/phase28_docker_subvolumes.sh"
 
 # Track state
 NEEDS_REBOOT=0
@@ -140,8 +141,9 @@ run_phase 24 "Unload LLMs Before Hibernate" phase24_check phase24_run || true
 run_phase 25 "Hibernate Power-off Mode (S5)" phase25_check phase25_run || true
 run_phase 26 "Lid Close Hibernates" phase26_check phase26_run || true
 run_phase 27 "Hibernation Image Size Cap" phase27_check phase27_run || true
+run_phase 28 "Docker Out of Root Snapshots (btrfs)" phase28_check phase28_run || true
 
-# Reboot prompt for phases 2–27: boot-image rebuilds (any Limine change,
+# Reboot prompt for phases 2–28: boot-image rebuilds (any Limine change,
 # phases 13/20/21) and amplifier firmware (phase 9) only apply after a reboot.
 if [[ $NEEDS_REBOOT -eq 1 ]]; then
     echo ""
