@@ -15,8 +15,14 @@ phase28_check() {
     bash "$DOCKER_SUBVOL_SCRIPT" --check
 }
 
+phase28_describe() {
+    info "Moves /var/lib/docker and /var/lib/containerd to their own btrfs subvolumes"
+    info "(@docker, @containerd) so snapper snapshots stop holding deleted images and volumes."
+    warn "Docker and all containers are stopped during the copy (minutes on a large image store)."
+    info "Needs 30 GiB unallocated btrfs space; leaves *.old copies to delete afterwards."
+}
+
 phase28_run() {
-    warn "Docker is stopped while it copies (minutes on a large image store)."
     run_sudo bash "$DOCKER_SUBVOL_SCRIPT"
     [[ $DRY_RUN -eq 1 ]] && return 0
     if bash "$DOCKER_SUBVOL_SCRIPT" --check; then

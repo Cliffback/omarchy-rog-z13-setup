@@ -78,6 +78,12 @@ run_phase() {
         return 1  # signals "was skipped"
     fi
 
+    # Optional phaseN_describe: what the phase will do, shown before asking.
+    local describe_fn="${check_fn%_check}_describe"
+    if declare -F "$describe_fn" >/dev/null; then
+        $describe_fn
+    fi
+
     if ask_yn "Set up $name?"; then
         $run_fn
         DONE+=("Phase $num: $name")
@@ -141,7 +147,7 @@ run_phase 24 "Unload LLMs Before Hibernate" phase24_check phase24_run || true
 run_phase 25 "Hibernate Power-off Mode (S5)" phase25_check phase25_run || true
 run_phase 26 "Lid Close Hibernates" phase26_check phase26_run || true
 run_phase 27 "Hibernation Image Size Cap" phase27_check phase27_run || true
-run_phase 28 "Docker Out of Root Snapshots (btrfs)" phase28_check phase28_run || true
+run_phase 28 "Docker Out of Root Snapshots (btrfs, optional)" phase28_check phase28_run || true
 
 # Reboot prompt for phases 2–28: boot-image rebuilds (any Limine change,
 # phases 13/20/21) and amplifier firmware (phase 9) only apply after a reboot.
